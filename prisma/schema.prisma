@@ -1,0 +1,242 @@
+// SANAD | سَنَد — database schema
+// Development uses SQLite (zero setup). To move to PostgreSQL, change the
+// provider below to "postgresql", set DATABASE_URL, delete prisma/migrations
+// and run `npx prisma migrate dev --name init` (see README).
+//
+// String columns are used instead of enums / Json so the same schema runs on
+// SQLite and PostgreSQL. Allowed values are validated in src/lib/constants.ts.
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String?  @unique
+  passwordHash String? // phase 2 (bcrypt/argon2). Never plaintext.
+  role         String   @default("BUYER") // BUYER | SUPPLIER | ADMIN
+  isGuest      Boolean  @default(false)
+  locale       String   @default("ar")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions       Session[]
+  favorites      Favorite[]
+  quotations     QuotationRequest[]
+  notifications  Notification[]
+  opportunities  Opportunity[]
+  aiInteractions AiInteraction[]
+  suppliers      Supplier[]         @relation("SupplierOwner")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique // SHA-256 of the cookie token; raw token never stored
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Category {
+  id          String     @id @default(cuid())
+  slug        String     @unique
+  nameAr      String
+  nameEn      String
+  icon        String // lucide icon key, mapped in src/components/CategoryIcon.tsx
+  sortOrder   Int        @default(0)
+  products    Product[]
+  suppliers   SupplierCategory[]
+  opportunities Opportunity[]
+}
+
+model Locality {
+  id          String     @id @default(cuid())
+  slug        String     @unique
+  nameAr      String
+  nameEn      String
+  governorate String
+  lat         Float
+  lng         Float
+  suppliers   Supplier[]
+}
+
+model Supplier {
+  id                 String   @id @default(cuid())
+  slug               String   @unique
+  nameAr             String
+  nameEn             String
+  descriptionAr      String
+  descriptionEn      String
+  localityId         String
+  serviceAreaAr      String? // free text, e.g. "جنوب الضفة"
+  serviceAreaEn      String?
+  email              String?
+  phone              String?
+  website            String?
+  logoColor          String   @default("#1f5f45")
+  isDemo             Boolean  @default(false) // fictional sample record
+  verificationStatus String   @default("NONE") // NONE | PENDING | VERIFIED | REJECTED — only set by a real review
+  searchText         String   @default("") // normalized Arabic/English text for search
+  ownerId            String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  locality   Locality           @relation(fields: [localityId], references: [id])
+  owner      User?              @relation("SupplierOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  categories SupplierCategory[]
+  products   Product[]
+  favorites  Favorite[]
+  quotations QuotationRequest[]
+
+  @@index([localityId])
+}
+
+model SupplierCategory {
+  supplierId String
+  categoryId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([supplierId, categoryId])
+  @@index([categoryId])
+}
+
+model Product {
+  id              String   @id @default(cuid())
+  supplierId      String
+  categoryId      String
+  nameAr          String
+  nameEn          String
+  descriptionAr   String
+  descriptionEn   String
+  specs           String   @default("{}") // JSON: { key: { ar, en } } validated in code
+  unitAr          String
+  unitEn          String
+  price           Float? // per unit; null = not provided
+  currency        String   @default("ILS")
+  minOrderQty     Int?
+  availability    String   @default("UNKNOWN") // IN_STOCK | LIMITED | OUT_OF_STOCK | UNKNOWN
+  substituteGroup String? // products in the same group may substitute each other
+  material        String? // key used to tell exact matches from substitutes
+  searchText      String   @default("")
+  isDemo          Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  supplier   Supplier           @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  category   Category           @relation(fields: [categoryId], references: [id])
+  favorites  Favorite[]
+  quotations QuotationRequest[]
+
+  @@index([supplierId])
+  @@index([categoryId])
+  @@index([substituteGroup])
+}
+
+model Favorite {
+  id         String    @id @default(cuid())
+  userId     String
+  supplierId String?
+  productId  String?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  supplier   Supplier? @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  product    Product?  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, supplierId])
+  @@unique([userId, productId])
+  @@index([userId])
+}
+
+model QuotationRequest {
+  id               String   @id @default(cuid())
+  buyerId          String
+  supplierId       String
+  productId        String?
+  quantity         Int
+  specifications   String?
+  budget           Float?
+  currency         String   @default("ILS")
+  deliveryLocality String
+  notes            String?
+  status           String   @default("AWAITING") // DRAFT | SENDING | AWAITING | ANSWERED | COMPLETED | CANCELLED
+  supplierReply    String?
+  isDemo           Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  buyer    User     @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  product  Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([buyerId])
+  @@index([supplierId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String // RFQ_SUBMITTED | RFQ_ANSWERED | ...
+  titleAr   String
+  titleEn   String
+  bodyAr    String
+  bodyEn    String
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+}
+
+model Opportunity {
+  id          String   @id @default(cuid())
+  type        String   @default("SOURCING") // SOURCING | COLLABORATION | OFFER
+  titleAr     String
+  titleEn     String
+  descriptionAr String
+  descriptionEn String
+  categoryId  String
+  localityAr  String
+  localityEn  String
+  quantity    String?
+  budgetMin   Float?
+  budgetMax   Float?
+  deadline    DateTime?
+  status      String   @default("OPEN") // OPEN | CLOSED
+  isDemo      Boolean  @default(false)
+  ownerId     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  category Category @relation(fields: [categoryId], references: [id])
+  owner    User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+
+  @@index([categoryId])
+}
+
+// Data minimization: the raw request text is NOT stored, only the extracted
+// structured intent and result count. Purge with `npm run db:purge-ai` (phase 2).
+model AiInteraction {
+  id          String   @id @default(cuid())
+  userId      String?
+  tool        String // ASSISTANT | ALTERNATIVES
+  mode        String // DEMO | LIVE | FALLBACK
+  intent      String // JSON of extracted fields
+  resultCount Int
+  latencyMs   Int
+  createdAt   DateTime @default(now())
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+}
